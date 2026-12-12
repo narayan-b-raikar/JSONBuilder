@@ -64,11 +64,102 @@ def fastText(ctrl):
 
 
 def appActive():
+    """True when a window of this program is in front (on Windows: asked from Windows itself)."""
+    if IS_WINDOWS:
+        try:
+            import ctypes
+            from ctypes import wintypes
+            user32 = ctypes.windll.user32
+            hwnd = user32.GetForegroundWindow()
+            if not hwnd:
+                return False
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            import os
+            return pid.value == os.getpid()
+        except Exception:
+            pass
     app = wx.GetApp()
     try:
         return bool(app and app.IsActive())
     except Exception:
         return True
+
+
+def _nativeDialogs():
+    """Visible Windows dialogs (message boxes, file dialogs) of this program's own thread, the top one first."""
+    if not IS_WINDOWS:
+        return []
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        found = []
+        name = ctypes.create_unicode_buffer(64)
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def visit(hwnd, _param):
+            user32.GetClassNameW(hwnd, name, 64)
+            if name.value == "#32770" and user32.IsWindowVisible(hwnd):
+                found.append(hwnd)
+            return True
+        user32.EnumThreadWindows(ctypes.windll.kernel32.GetCurrentThreadId(), visit, 0)
+        return found
+    except Exception:
+        return []
+
+
+def _wxModal(frame):
+    for window in wx.GetTopLevelWindows():
+        try:
+            if window is not frame and isinstance(window, wx.Dialog) and window.IsShown() and window.IsModal():
+                return window
+        except Exception:
+            pass
+    return None
+
+
+def modalOpen(frame):
+    """True while one of the program's dialogs is open (then the main window is rightly disabled)."""
+    return _wxModal(frame) is not None or bool(_nativeDialogs())
+
+
+def isEnabled(frame):
+    if IS_WINDOWS:
+        try:
+            import ctypes
+            return bool(ctypes.windll.user32.IsWindowEnabled(frame.GetHandle()))
+        except Exception:
+            pass
+    return frame.IsEnabled()
+
+
+def enable(frame):
+    """Enable the main window again (in wx and in Windows itself)."""
+    frame.Enable(True)
+    if IS_WINDOWS:
+        try:
+            import ctypes
+            ctypes.windll.user32.EnableWindow(frame.GetHandle(), True)
+        except Exception:
+            pass
+
+
+def keepOnScreen(frame):
+    """Move the window back to the screen when it is outside every monitor (for example after a monitor was
+    removed). Returns True when it was moved."""
+    try:
+        if frame.IsIconized() or frame.IsMaximized():
+            return False
+        if wx.Display.GetFromWindow(frame) == wx.NOT_FOUND:
+            area = wx.Display(0).GetClientArea()
+            width, height = frame.GetSize()
+            frame.SetSize(min(width, area.width), min(height, area.height))
+            frame.Centre()
+            return True
+    except Exception:
+        pass
+    return False
 
 
 def ownerFor(parent):
@@ -91,38 +182,23 @@ def bringDialogForward(frame):
     Covers our own dialogs (wx) and the Windows ones (message boxes, file dialogs, class #32770).
     Returns True when a dialog was brought forward.
     """
-    for window in wx.GetTopLevelWindows():
-        if window is not frame and isinstance(window, wx.Dialog) and window.IsShown() and window.IsModal():
-            try:
-                if window.IsIconized():
-                    window.Iconize(False)
-                window.Raise()
-                return True
-            except Exception:
-                pass
-    if not IS_WINDOWS:
-        return False
-    try:
-        import ctypes
-        from ctypes import wintypes
-        user32 = ctypes.windll.user32
-        kernel32 = ctypes.windll.kernel32
-        found = []
-        name = ctypes.create_unicode_buffer(64)
-
-        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-        def visit(hwnd, _param):
-            user32.GetClassNameW(hwnd, name, 64)
-            if name.value == "#32770" and user32.IsWindowVisible(hwnd):
-                found.append(hwnd)
+    dialog = _wxModal(frame)
+    if dialog is not None:
+        try:
+            if dialog.IsIconized():
+                dialog.Iconize(False)
+            dialog.Raise()
             return True
-        # only windows of this program's own thread are listed, the top one first
-        user32.EnumThreadWindows(kernel32.GetCurrentThreadId(), visit, 0)
-        if found:
-            user32.SetForegroundWindow(found[0])
+        except Exception:
+            pass
+    found = _nativeDialogs()
+    if found:
+        try:
+            import ctypes
+            ctypes.windll.user32.SetForegroundWindow(found[0])
             return True
-    except Exception:
-        pass
+        except Exception:
+            pass
     return False
 
 

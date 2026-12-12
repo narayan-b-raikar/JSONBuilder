@@ -169,6 +169,21 @@ frame.col = 1
 frame._showDetails()
 check("details of a big list stay short", len(frame.details.GetValue()) < 25000, str(len(frame.details.GetValue())))
 
+# a main window left disabled with no dialog open is enabled again
+frame.Disable()
+frame.watchWindow()
+check("disabled window waits one check", not frame.IsEnabled())
+frame.watchWindow()
+check("disabled window with no dialog is enabled again", frame.IsEnabled())
+frame.Disable()
+frame.watchWindow(now=True)
+check("enabled again at once when activated", frame.IsEnabled())
+from jsb import winfix  # noqa: E402
+check("no dialog open", not winfix.modalOpen(frame))
+frame.Move(-30000, -30000)
+winfix.keepOnScreen(frame)
+check("window moved back to the screen", wx.Display.GetFromWindow(frame) != wx.NOT_FOUND, str(frame.GetPosition()))
+
 from jsb import i18n  # noqa: E402
 check("Kannada name of the language is readable", dict(i18n.LANGUAGES)["kn"].startswith("\u0c95\u0ca8\u0ccd\u0ca8\u0ca1"),
       dict(i18n.LANGUAGES)["kn"])

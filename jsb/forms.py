@@ -44,6 +44,12 @@ def _showPending():
         _pending.pop(0)()
 
 
+def showPendingSoon():
+    """Show the messages that waited while another program was in front (called when the window is active)."""
+    if _pending:
+        wx.CallAfter(_showPending)
+
+
 def whenActive(show, owner=None):
     """Run show() now when this program is in front, else when the person comes back to it.
 

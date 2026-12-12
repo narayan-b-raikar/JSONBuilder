@@ -34,6 +34,7 @@ def main():
     from jsb.mainframe import MainFrame  # after _() is installed
     path = next((a for a in sys.argv[1:] if not a.startswith("-")), None)
     frame = MainFrame()
+    winfix.keepOnScreen(frame)
     frame.Show()
     frame.Raise()
     frame.list.SetFocus()

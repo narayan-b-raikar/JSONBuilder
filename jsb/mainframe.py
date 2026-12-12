@@ -156,6 +156,11 @@ class MainFrame(wx.Frame):
         self.Bind(wx.EVT_CLOSE, self._onClose)
         self.Bind(wx.EVT_CHAR_HOOK, self._onCharHook)
         self.Bind(wx.EVT_ACTIVATE, self._onActivate)
+        # every 2 seconds: a main window left disabled with no dialog open is enabled again
+        self._disabledSeen = 0
+        self._watch = wx.Timer(self)
+        self.Bind(wx.EVT_TIMER, lambda e: self.watchWindow(), self._watch)
+        self._watch.Start(2000)
         if path:
             self.openFile(path)
         else:
@@ -619,11 +624,31 @@ class MainFrame(wx.Frame):
     def _afterActivate(self):
         if not self or not self.IsShown():
             return
+        winfix.keepOnScreen(self)
         if winfix.bringDialogForward(self):
             return
+        if not winfix.isEnabled(self):
+            self.watchWindow()  # counts as one check; a second check enables the window again
+        from . import forms
+        forms.showPendingSoon()
         focus = wx.Window.FindFocus()
         if focus is None or focus is self or wx.GetTopLevelParent(focus) is not self:
             if self.IsEnabled():
+                self.list.SetFocus()
+
+    def watchWindow(self, now=False):
+        """The main window must never stay disabled when no dialog is open (it could not be used at all)."""
+        if not self:
+            return
+        if winfix.isEnabled(self) or winfix.modalOpen(self):
+            self._disabledSeen = 0
+            return
+        self._disabledSeen += 1
+        if now or self._disabledSeen >= 2:
+            self._disabledSeen = 0
+            winfix.enable(self)
+            appstate.logError("The main window was disabled with no dialog open; it was enabled again.")
+            if winfix.appActive():
                 self.list.SetFocus()
 
     def switchPane(self):
@@ -1610,18 +1635,22 @@ class MainFrame(wx.Frame):
         dlg.SetSizer(sizer)
         dlg.SetEscapeId(wx.ID_CANCEL)
         box.SetFocus()
-        dlg.ShowModal()
-        dlg.Destroy()
+        try:
+            dlg.ShowModal()
+        finally:
+            dlg.Destroy()
 
     def showTree(self):
         dlg = TreeDialog(self, self.doc.root, self.cellPath() or self.at)
-        if dlg.ShowModal() == wx.ID_OK and dlg.chosen is not None:
-            path = dlg.chosen
-            if model.isContainer(self.doc.node(path)):
-                self.goTo(path)
+        try:
+            chosen = dlg.chosen if dlg.ShowModal() == wx.ID_OK else None
+        finally:
+            dlg.Destroy()
+        if chosen is not None:
+            if model.isContainer(self.doc.node(chosen)):
+                self.goTo(chosen)
             else:
-                self.gotoFull(path)
-        dlg.Destroy()
+                self.gotoFull(chosen)
 
     # ===== tools =====
 
@@ -1764,6 +1793,7 @@ class MainFrame(wx.Frame):
         if event.CanVeto() and not self._confirmDiscard():
             event.Veto()
             return
+        self._watch.Stop()
         event.Skip()
 
 
