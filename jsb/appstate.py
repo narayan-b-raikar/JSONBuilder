@@ -78,6 +78,17 @@ def init(dataFolder=None):
     settings = Settings(dataDir)
 
 
+def logError(text):
+    """Add a dated line to errors.log in the data folder (never raises)."""
+    try:
+        import datetime
+        folder = dataDir or (programDir() / "data")
+        with open(Path(folder) / "errors.log", "a", encoding="utf-8") as stream:
+            stream.write(f"[{datetime.datetime.now():%Y-%m-%d %H:%M:%S}] {text}\n")
+    except Exception:
+        pass
+
+
 def indentValue():
     value = settings.option("indent")
     if value == "none":

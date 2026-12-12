@@ -9,14 +9,13 @@ F2 edits the cell, Insert adds, Delete deletes. Everything is also in the menus 
 """
 
 import copy
-import json
 import os
 
 import ui
 import wx
 
-from . import APP_NAME, VERSION, appstate, model
-from .forms import FormDialog, askText, confirm, pickOne, showError, showInfo
+from . import APP_NAME, VERSION, appstate, model, winfix
+from .forms import FormDialog, askText, askYesNoCancel, confirm, pickOne, showError, showInfo
 from .model import JsonError, NO_VALUE, VALUE_COLUMN
 
 TYPE_CHOICES = ("auto", "string", "number", "boolean", "null", "object", "array")
@@ -34,6 +33,56 @@ def copyText(text):
         finally:
             wx.TheClipboard.Close()
         ui.message(_("Copied."))
+    else:
+        ui.message(_("The clipboard is busy. Try again."))
+
+
+def decodeBytes(raw):
+    """The text of a file: UTF-8 (with or without BOM), UTF-16 (with BOM, or plainly so), else Windows-1252."""
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16")
+    # UTF-16 without a BOM: JSON text is mostly ASCII, so every second byte is zero
+    if len(raw) >= 4 and len(raw) % 2 == 0 and raw.count(0) > len(raw) // 4:
+        if raw[1::2].count(0) > len(raw) // 4:
+            try:
+                return raw.decode("utf-16-le")
+            except UnicodeDecodeError:
+                pass
+        if raw[0::2].count(0) > len(raw) // 4:
+            try:
+                return raw.decode("utf-16-be")
+            except UnicodeDecodeError:
+                pass
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        pass
+    return raw.decode("cp1252", "replace")
+
+
+def readTextFile(path):
+    with open(path, "rb") as stream:
+        return decodeBytes(stream.read())
+
+
+def autoMnemonics(labels):
+    """Give every menu label without an & one on its first free letter, so each item has an Alt key."""
+    used = set()
+    for label in labels:
+        index = label.find("&")
+        if index >= 0 and index + 1 < len(label):
+            used.add(label[index + 1].lower())
+    result = []
+    for label in labels:
+        if "&" not in label:
+            text = label.split("\t")[0]
+            for index, char in enumerate(text):
+                if char.isascii() and char.isalnum() and char.lower() not in used:
+                    used.add(char.lower())
+                    label = label[:index] + "&" + label[index:]
+                    break
+        result.append(label)
+    return result
 
 
 def clipboardText():
@@ -82,15 +131,17 @@ class MainFrame(wx.Frame):
         self.findState = {"text": "", "keys": True, "values": True, "case": False, "whole": False, "hits": [],
                           "index": -1}
         self._handlers = {}
+        self._ids = {}               # Cmd -> menu item id, so the Applications-key menu uses the same ids
 
         panel = wx.Panel(self)
         sizer = wx.BoxSizer(wx.VERTICAL)
         self.label = wx.StaticText(panel, label="")
         sizer.Add(self.label, 0, wx.LEFT | wx.TOP | wx.RIGHT, 8)
-        self.list = TableList(panel, self)
+        self.list = winfix.fastText(TableList(panel, self))
         sizer.Add(self.list, 3, wx.EXPAND | wx.ALL, 8)
         sizer.Add(wx.StaticText(panel, label=_("Cell details")), 0, wx.LEFT, 8)
-        self.details = wx.TextCtrl(panel, style=wx.TE_MULTILINE | wx.TE_READONLY | wx.TE_RICH2 | wx.HSCROLL)
+        self.details = winfix.fastText(
+            wx.TextCtrl(panel, style=wx.TE_MULTILINE | wx.TE_READONLY | wx.TE_RICH2 | wx.HSCROLL))
         sizer.Add(self.details, 2, wx.EXPAND | wx.ALL, 8)
         panel.SetSizer(sizer)
         self.CreateStatusBar()
@@ -104,6 +155,7 @@ class MainFrame(wx.Frame):
         self.Bind(wx.EVT_MENU_OPEN, self._onMenuOpen)
         self.Bind(wx.EVT_CLOSE, self._onClose)
         self.Bind(wx.EVT_CHAR_HOOK, self._onCharHook)
+        self.Bind(wx.EVT_ACTIVATE, self._onActivate)
         if path:
             self.openFile(path)
         else:
@@ -128,13 +180,14 @@ class MainFrame(wx.Frame):
                 ]),
                 Cmd(_("Open..."), self.askOpen, "Ctrl+O"),
                 Cmd(_("Open JSON from the clipboard"), self.openClipboard, "Ctrl+Shift+V"),
-                Cmd(_("Recent files..."), self.openRecent),
+                Cmd(_("Recent files..."), self.openRecent, "Ctrl+Shift+O"),
+                Cmd(_("Close the file"), self.closeFile, "Ctrl+W"),
                 SEP,
                 Cmd(_("Save"), self.save, "Ctrl+S"),
                 Cmd(_("Save as..."), self.saveAs, "Ctrl+Shift+S"),
                 SEP,
                 Cmd(_("Import a CSV or tab-separated file..."), self.importCsv, "Ctrl+I"),
-                Cmd(_("Export this table as CSV..."), self.exportCsv),
+                Cmd(_("Export this table as CSV..."), self.exportCsv, "Ctrl+Shift+X"),
                 Cmd(_("Export as JSON Lines (one record per line)..."), self.exportJsonl),
                 Cmd(_("Export this part as a JSON file..."), self.exportPart),
                 SEP,
@@ -172,6 +225,7 @@ class MainFrame(wx.Frame):
                 Cmd(_("Go to column..."), self.askColumn, "Ctrl+J"),
                 Cmd(_("Say the cell"), self.sayCell, "Ctrl+K", hasRow),
                 Cmd(_("Say where I am"), self.sayWhere, "Ctrl+Shift+W"),
+                Cmd(_("Move between the table and the cell details"), self.switchPane, "F6"),
             ]),
             (_("&Row"), [
                 Cmd(_("Add..."), self.addRow, "Ins", lambda: self.kind() != "scalar"),
@@ -198,21 +252,21 @@ class MainFrame(wx.Frame):
                 Cmd(_("Move the column right"), lambda: self.moveColumn(1), "Alt+Right",
                     lambda: records() and self._column()),
                 SEP,
-                Cmd(_("Fill the column with a value..."), self.fillColumn, "", lambda: records() and self._column()),
+                Cmd(_("Fill the column with a value..."), self.fillColumn, "Ctrl+Shift+L",
+                    lambda: records() and self._column()),
                 Cmd(_("Change the type of the whole column..."), self.convertColumn, "",
                     lambda: records() and self._column()),
-                Cmd(_("Sort rows A to Z by this column"), lambda: self.sortRows(False), "Ctrl+Shift+Up",
-                    lambda: records() or self.kind() == "array"),
-                Cmd(_("Sort rows Z to A by this column"), lambda: self.sortRows(True), "Ctrl+Shift+Down",
-                    lambda: records() or self.kind() == "array"),
-                Cmd(_("Sort the keys A to Z"), self.sortObjectKeys, "", obj),
+                Cmd(_("Sort rows A to Z by this column (keys of an object)"), lambda: self.sortRows(False),
+                    "Ctrl+Shift+Up", lambda: self.kind() in ("records", "array", "object")),
+                Cmd(_("Sort rows Z to A by this column (keys of an object)"), lambda: self.sortRows(True),
+                    "Ctrl+Shift+Down", lambda: self.kind() in ("records", "array", "object")),
                 SEP,
                 Cmd(_("Column statistics"), self.columnStats, "Ctrl+Shift+T", records),
             ]),
             (_("Val&ue"), [
                 (_("Change the type to"), [
-                    Cmd(name, lambda k=kind: self.changeType(k), "", hasValue)
-                    for kind, name in zip(TYPE_CHOICES[1:], typeChoiceNames()[1:])
+                    Cmd(name, lambda k=kind: self.changeType(k), f"Ctrl+{number}", hasValue)
+                    for number, (kind, name) in enumerate(zip(TYPE_CHOICES[1:], typeChoiceNames()[1:]), 1)
                 ]),
                 Cmd(_("Wrap in a list"), lambda: self.wrap("array"), "", hasValue),
                 Cmd(_("Wrap in an object"), lambda: self.wrap("object"), "", hasValue),
@@ -224,7 +278,7 @@ class MainFrame(wx.Frame):
                 Cmd(_("Check against a JSON Schema file..."), self.checkSchema, "F7"),
                 Cmd(_("Make a JSON Schema from this document..."), self.makeSchema),
                 Cmd(_("Compare with another file..."), self.compareFile),
-                Cmd(_("Statistics"), self.documentStats),
+                Cmd(_("Statistics"), self.documentStats, "Ctrl+Shift+I"),
                 SEP,
                 Cmd(_("Sort all keys A to Z (whole document)"), self.sortAllKeys),
                 Cmd(_("Remove empty values (whole document)..."), self.removeEmpty),
@@ -242,17 +296,25 @@ class MainFrame(wx.Frame):
             ]),
         ]
 
-    def _fill(self, menu, entries):
+    def _fill(self, menu, entries, popup=False):
+        """Fill a menu. popup: reuse the ids of the menu bar, so no new handlers are bound each time."""
+        labels = autoMnemonics([e[0] if isinstance(e, tuple) else e.label for e in entries if e is not SEP])
+        names = iter(labels)
         for entry in entries:
             if entry is SEP:
                 menu.AppendSeparator()
             elif isinstance(entry, tuple):
                 sub = wx.Menu()
-                self._fill(sub, entry[1])
-                menu.AppendSubMenu(sub, entry[0])
+                self._fill(sub, entry[1], popup)
+                menu.AppendSubMenu(sub, next(names))
             else:
-                item = menu.Append(wx.ID_ANY, entry.label + (f"\t{entry.key}" if entry.key else ""))
+                label = next(names) + (f"\t{entry.key}" if entry.key else "")
+                if popup and entry in self._ids:
+                    menu.Append(self._ids[entry], label)
+                    continue
+                item = menu.Append(wx.ID_ANY, label)
                 self._handlers[item.GetId()] = entry
+                self._ids[entry] = item.GetId()
                 self.Bind(wx.EVT_MENU, lambda e, c=entry: self.run(c), item)
         return menu
 
@@ -281,8 +343,16 @@ class MainFrame(wx.Frame):
                 except Exception:
                     item.Enable(True)
 
+    def runAction(self, handler):
+        """Run handler() with the same error handling as a menu command."""
+        self.run(Cmd("", handler))
+
     def run(self, cmd):
-        if cmd.enabled is not None and not cmd.enabled():
+        try:
+            allowed = cmd.enabled is None or cmd.enabled()
+        except Exception:
+            allowed = True
+        if not allowed:
             ui.message(_("Not available here."))
             return
         try:
@@ -296,13 +366,8 @@ class MainFrame(wx.Frame):
             showError(self, _("Unexpected error: {err}").format(err=error))
 
     def _log(self, error):
-        try:
-            import datetime
-            import traceback
-            with open(appstate.dataDir / "errors.log", "a", encoding="utf-8") as stream:
-                stream.write(f"[{datetime.datetime.now():%Y-%m-%d %H:%M:%S}] {error}\n{traceback.format_exc()}\n")
-        except OSError:
-            pass
+        import traceback
+        appstate.logError(f"{error}\n{traceback.format_exc()}")
 
     def _onContextMenu(self, event):
         """Applications key: Edit, Row, Column and Value items in one menu."""
@@ -311,13 +376,24 @@ class MainFrame(wx.Frame):
         for title, entries in self._spec:
             if title in wanted:
                 sub = wx.Menu()
-                self._fill(sub, entries)
+                self._fill(sub, entries, popup=True)
                 menu.AppendSubMenu(sub, title)
         for item in self._walk(menu):
             cmd = self._handlers.get(item.GetId())
             if cmd is not None and cmd.enabled is not None:
-                item.Enable(bool(cmd.enabled()))
-        self.list.PopupMenu(menu)
+                try:
+                    item.Enable(bool(cmd.enabled()))
+                except Exception:
+                    item.Enable(True)
+        position = event.GetPosition()
+        if position == wx.DefaultPosition:
+            # Applications key: open the menu at the selected row, not where the mouse happens to be
+            line = self.list.GetFirstSelected()
+            rect = self.list.GetItemRect(line) if line >= 0 else wx.Rect(0, 0, 0, 0)
+            position = wx.Point(rect.x + 20, rect.y + rect.height)
+        else:
+            position = self.list.ScreenToClient(position)
+        self.list.PopupMenu(menu, position)
         menu.Destroy()
 
     # ===== the table =====
@@ -456,7 +532,8 @@ class MainFrame(wx.Frame):
         if path is not None:
             lines.append(_("Path: {path}").format(path=model.pathString(path)))
             lines.append(_("Type: {kind}").format(kind=model.typeName(model.kindOf(value))))
-            text = model.toJsonText(value, indent=2) if model.isContainer(value) else (
+            # at most 20000 characters are made, so a very big object or list never slows down the arrow keys
+            text = model.jsonPreview(value, 20000) if model.isContainer(value) else (
                 value if isinstance(value, str) else model.toJsonText(value))
             if len(text) > 20000:
                 text = text[:20000] + "\n..."
@@ -506,13 +583,57 @@ class MainFrame(wx.Frame):
         if key == wx.WXK_BACK and not mods:
             self.goUp()
             return
+        if key == wx.WXK_TAB and not event.ControlDown() and not event.AltDown():
+            # the list takes all keys (for Enter and the arrows), so Tab is passed on to the next control here
+            self.list.Navigate(wx.NavigationKeyEvent.IsBackward if event.ShiftDown()
+                               else wx.NavigationKeyEvent.IsForward)
+            return
         event.Skip()
 
     def _onCharHook(self, event):
-        if event.GetKeyCode() == wx.WXK_ESCAPE and not event.HasAnyModifiers() and self.filter:
+        key = event.GetKeyCode()
+        if key == wx.WXK_ESCAPE and not event.HasAnyModifiers() and self.filter:
             self.clearFilter()
             return
+        if key == wx.WXK_F4 and event.GetModifiers() == wx.MOD_CONTROL:
+            self.runAction(self.closeFile)  # Ctrl+F4 closes the file too, as in other Windows programs
+            return
+        if wx.Window.FindFocus() is self.details and event.GetModifiers() == wx.MOD_CONTROL and key in (
+                wx.WXK_INSERT, wx.WXK_NUMPAD_INSERT):
+            self.runAction(self.copyCell)  # Ctrl+Insert copies here, as in every text box
+            return
+        if wx.Window.FindFocus() is self.details and not event.HasAnyModifiers() and key in (
+                wx.WXK_DELETE, wx.WXK_NUMPAD_DELETE, wx.WXK_INSERT, wx.WXK_NUMPAD_INSERT):
+            # these keys work on the table; in the read-only details box they must not delete or add rows
+            ui.message(_("The cell details are read-only. F6 goes back to the table."))
+            return
         event.Skip()
+
+    def _onActivate(self, event):
+        event.Skip()
+        if not event.GetActive():
+            return
+        # a dialog that opened while another program was in front: show it again instead of a locked window
+        wx.CallAfter(self._afterActivate)
+
+    def _afterActivate(self):
+        if not self or not self.IsShown():
+            return
+        if winfix.bringDialogForward(self):
+            return
+        focus = wx.Window.FindFocus()
+        if focus is None or focus is self or wx.GetTopLevelParent(focus) is not self:
+            if self.IsEnabled():
+                self.list.SetFocus()
+
+    def switchPane(self):
+        if wx.Window.FindFocus() is self.details:
+            self.list.SetFocus()
+            ui.message(_("Table"))
+        else:
+            self.details.SetFocus()
+            self.details.SetInsertionPoint(0)
+            ui.message(_("Cell details"))
 
     def _onColumnClick(self, event):
         self.col = event.GetColumn()
@@ -614,12 +735,25 @@ class MainFrame(wx.Frame):
     def _confirmDiscard(self):
         if not self.doc.dirty:
             return True
-        answer = wx.MessageBox(_("Save the changes first?"), APP_NAME, wx.YES_NO | wx.CANCEL | wx.ICON_QUESTION, self)
-        if answer == wx.CANCEL:
+        name = os.path.basename(self.doc.path) if self.doc.path else _("New document")
+        answer = askYesNoCancel(self, _("{name} has changes. Save them first?").format(name=name))
+        if answer == "cancel":
             return False
-        if answer == wx.YES:
-            return self.save()
+        if answer == "yes":
+            return bool(self.save())
         return True
+
+    def closeFile(self):
+        """Close the open file (asking to save changes) and leave an empty new document."""
+        if not self.doc.path and not self.doc.dirty and not self.doc.root:
+            ui.message(_("No file is open."))
+            return
+        name = os.path.basename(self.doc.path) if self.doc.path else _("New document")
+        if not self._confirmDiscard():
+            return
+        self.findState["text"] = ""
+        self.setDocument(model.Document({}), announce=False)
+        ui.message(_("{name} closed. A new empty document is open; Ctrl+O opens a file.").format(name=name))
 
     def setDocument(self, doc, announce=True):
         self.doc = doc
@@ -685,26 +819,28 @@ class MainFrame(wx.Frame):
 
     def openFile(self, path):
         try:
-            with open(path, "rb") as stream:
-                raw = stream.read()
+            text = readTextFile(path)
         except OSError as error:
-            showError(self, _("Could not open {name}: {err}").format(name=path, err=error.strerror))
+            showError(self, _("Could not open {name}: {err}").format(name=path, err=error.strerror or error))
             return False
-        text = None
-        for encoding in ("utf-8-sig", "utf-16", "cp1252"):
-            try:
-                text = raw.decode(encoding)
-                break
-            except UnicodeDecodeError:
-                continue
         try:
-            value, fmt = model.parse(text or "")
+            value, fmt = model.parse(text)
         except JsonError as error:
-            showError(self, _("{name} could not be read. {err}").format(name=os.path.basename(path), err=error))
-            if error.line and confirm(self, _("Open it as text to correct it?")):
-                self.setDocument(model.Document({}), announce=False)
-                self.doc.path = path
-                self._textEditor(text or "", error)
+            name = os.path.basename(path)
+            if error.line and confirm(self, _("{name} could not be read. {err}\n\nOpen it as text to correct "
+                                              "it?").format(name=name, err=error)):
+                corrected = self._textEditor(text, error, apply=False)
+                if corrected is not None:
+                    # the file gets its name only when the text was corrected, so Save never writes an empty
+                    # document over it
+                    self.setDocument(model.Document(corrected[0], path, corrected[1]), announce=False)
+                    self.doc.dirty = True
+                    self._updateLabels()
+                    appstate.settings.addRecent(path)
+                    ui.message(_("Corrected. Ctrl+S saves it to {name}.").format(name=name))
+                    return True
+            elif not error.line:
+                showError(self, _("{name} could not be read. {err}").format(name=name, err=error))
             return False
         self.setDocument(model.Document(value, path, fmt), announce=False)
         appstate.settings.addRecent(path)
@@ -792,12 +928,7 @@ class MainFrame(wx.Frame):
             if form.ShowModal() != wx.ID_OK:
                 return
             values = form.values()
-        with open(path, "rb") as stream:
-            raw = stream.read()
-        try:
-            text = raw.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            text = raw.decode("cp1252", "replace")
+        text = readTextFile(path)
         delimiter = [None, ",", ";", "\t", "|"][values["delimiter"]]
         records = model.fromCsv(text, delimiter, values["guess"])
         if values["where"] == 1:
@@ -812,6 +943,8 @@ class MainFrame(wx.Frame):
             self.setDocument(model.Document(records))
             self.doc.dirty = True
             self._updateLabels()
+        else:
+            return
         ui.message(_("{n} rows imported.").format(n=len(records)))
 
     def exportCsv(self):
@@ -964,13 +1097,18 @@ class MainFrame(wx.Frame):
     def editDocumentText(self):
         self._textEditor(self._text(fmt="json"))
 
-    def _textEditor(self, text, error=None):
-        """The whole document as text; OK checks it and shows where a mistake is."""
+    def _textEditor(self, text, error=None, apply=True):
+        """The whole document as text; OK checks it and shows where a mistake is.
+
+        apply: put the result in the document (undo keeps the old one). Without apply the (value, format) is
+        returned. Returns None when cancelled.
+        """
         dlg = wx.Dialog(self, title=_("Edit the whole document as text"), size=(900, 680),
                         style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
         sizer = wx.BoxSizer(wx.VERTICAL)
         sizer.Add(wx.StaticText(dlg, label=_("&JSON text (Ctrl+Enter checks and keeps it)")), 0, wx.ALL, 6)
-        box = wx.TextCtrl(dlg, value=text, style=wx.TE_MULTILINE | wx.TE_RICH2 | wx.HSCROLL | wx.TE_PROCESS_TAB)
+        box = winfix.fastText(wx.TextCtrl(dlg, style=wx.TE_MULTILINE | wx.TE_RICH2 | wx.HSCROLL | wx.TE_PROCESS_TAB))
+        box.ChangeValue(text)  # after the font is set, so a long Kannada text is laid out once
         sizer.Add(box, 1, wx.EXPAND | wx.ALL, 6)
         buttons = wx.StdDialogButtonSizer()
         ok = wx.Button(dlg, wx.ID_OK, _("OK"))
@@ -1008,12 +1146,18 @@ class MainFrame(wx.Frame):
         box.SetFocus()
         if error is not None:
             wx.CallAfter(place, error)
-        if dlg.ShowModal() == wx.ID_OK:
-            self.doc.replaceNode([], result["value"], _("edit as text"))
-            self.at = []
-            self.refresh(row=0, keepFilter=False)
-            ui.message(_("Saved."))
-        dlg.Destroy()
+        try:
+            if dlg.ShowModal() != wx.ID_OK:
+                return None
+        finally:
+            dlg.Destroy()
+        if not apply:
+            return result["value"], result["fmt"]
+        self.doc.replaceNode([], result["value"], _("edit as text"))
+        self.at = []
+        self.refresh(row=0, keepFilter=False)
+        ui.message(_("Saved."))
+        return result["value"], result["fmt"]
 
     def copyCell(self):
         if wx.Window.FindFocus() is self.details:
@@ -1272,6 +1416,11 @@ class MainFrame(wx.Frame):
             n=failed) if failed else ""))
 
     def sortRows(self, descending):
+        if self.kind() == "object":
+            self.doc.replaceNode(self.at, model.sortKeys(self.node(), recursive=False, descending=descending),
+                                 _("sort keys"))
+            self._changed(row=0, say=_("Keys sorted."))
+            return
         if self.kind() == "array":
             node = self.node()
             self.doc.remember(_("sort"), self.at)
@@ -1280,10 +1429,6 @@ class MainFrame(wx.Frame):
         else:
             column = self.table.columns[self.col]
             self.doc.sortRows(self.at, column, descending)
-        self._changed(row=0, say=_("Sorted."))
-
-    def sortObjectKeys(self):
-        self.doc.replaceNode(self.at, model.sortKeys(self.node(), recursive=False), _("sort keys"))
         self._changed(row=0, say=_("Sorted."))
 
     def columnStats(self):
@@ -1457,7 +1602,8 @@ class MainFrame(wx.Frame):
     def _showTextWindow(self, title, text):
         dlg = wx.Dialog(self, title=title, size=(820, 600), style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
         sizer = wx.BoxSizer(wx.VERTICAL)
-        box = wx.TextCtrl(dlg, value=text, style=wx.TE_MULTILINE | wx.TE_READONLY | wx.TE_RICH2 | wx.HSCROLL)
+        box = winfix.fastText(wx.TextCtrl(dlg, style=wx.TE_MULTILINE | wx.TE_READONLY | wx.TE_RICH2 | wx.HSCROLL))
+        box.ChangeValue(text)
         sizer.Add(box, 1, wx.EXPAND | wx.ALL, 6)
         close = wx.Button(dlg, wx.ID_CANCEL, _("Close"))
         sizer.Add(close, 0, wx.ALL | wx.ALIGN_RIGHT, 6)
@@ -1485,8 +1631,10 @@ class MainFrame(wx.Frame):
             if dlg.ShowModal() != wx.ID_OK:
                 return
             path = dlg.GetPath()
-        with open(path, encoding="utf-8-sig") as stream:
-            schema, _fmt = model.parse(stream.read())
+        schema, _fmt = model.parse(readTextFile(path))
+        if not isinstance(schema, dict):
+            showError(self, _("A JSON Schema file has an object {{ }} at the top."))
+            return
         problems = model.validate(self.doc.root, schema)
         if not problems:
             showInfo(self, _("The document follows the schema."), _("Check against a schema"))
@@ -1521,8 +1669,7 @@ class MainFrame(wx.Frame):
             if dlg.ShowModal() != wx.ID_OK:
                 return
             path = dlg.GetPath()
-        with open(path, encoding="utf-8-sig") as stream:
-            other, _fmt = model.parse(stream.read())
+        other, _fmt = model.parse(readTextFile(path))
         diffs = model.compare(self.doc.root, other)
         if not diffs:
             showInfo(self, _("The two documents are the same."), _("Compare"))
@@ -1599,11 +1746,18 @@ class MainFrame(wx.Frame):
             "Ctrl+Insert: insert before. Ctrl+D: duplicate. Alt+Up, Alt+Down: move. Delete: delete. Ctrl+R: rename "
             "a key.\n"
             "Alt+Left, Alt+Right: move a column. Ctrl+F2: rename a column. Ctrl+Alt+Insert: add a column.\n"
-            "Ctrl+Shift+Up, Ctrl+Shift+Down: sort by the column. Ctrl+Shift+F: filter rows, Escape: all rows.\n"
+            "Ctrl+Shift+Up, Ctrl+Shift+Down: sort by the column (in an object: sort the keys). Ctrl+Shift+F: filter "
+            "rows, Escape: all rows.\n"
+            "Ctrl+Shift+L: fill the column. Ctrl+1 to Ctrl+6: change the type of the value to text, number, "
+            "true/false, null, object or list.\n"
             "Ctrl+F: find, F3 and Shift+F3: next and previous. Ctrl+H: replace. Ctrl+G: go to a path. Ctrl+J: go "
             "to a column.\n"
-            "Ctrl+T: tree of the whole document. F4: this part as text. Ctrl+Shift+W: where am I.\n"
-            "Ctrl+Z: undo, Ctrl+Y: redo. Ctrl+S: save. Ctrl+N: new. Ctrl+O: open. Ctrl+I: import CSV.\n"
+            "Ctrl+T: tree of the whole document. F4: this part as text. Ctrl+Shift+W: where am I. F6: move between "
+            "the table and the cell details.\n"
+            "Ctrl+Z: undo, Ctrl+Y: redo. Ctrl+S: save, Ctrl+Shift+S: save as. Ctrl+N: new. Ctrl+O: open, "
+            "Ctrl+Shift+O: recent files. Ctrl+W or Ctrl+F4: close the file.\n"
+            "Ctrl+I: import CSV, Ctrl+Shift+X: export the table as CSV. Ctrl+Shift+I: statistics. F7: check against a "
+            "schema.\n"
             "Applications key: the Edit, View, Row, Column and Value menus together."))
 
     def _onClose(self, event):
@@ -1622,7 +1776,7 @@ class TreeDialog(wx.Dialog):
         self.chosen = None
         sizer = wx.BoxSizer(wx.VERTICAL)
         sizer.Add(wx.StaticText(self, label=_("&Document (Enter goes there)")), 0, wx.ALL, 6)
-        self.tree = wx.TreeCtrl(self, style=wx.TR_DEFAULT_STYLE | wx.TR_HAS_BUTTONS | wx.TR_SINGLE)
+        self.tree = winfix.fastText(wx.TreeCtrl(self, style=wx.TR_DEFAULT_STYLE | wx.TR_HAS_BUTTONS | wx.TR_SINGLE))
         sizer.Add(self.tree, 1, wx.EXPAND | wx.ALL, 6)
         buttons = wx.StdDialogButtonSizer()
         go = wx.Button(self, wx.ID_OK, _("&Go there"))

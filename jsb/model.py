@@ -69,6 +69,20 @@ def toJsonText(value, indent=None):
     return json.dumps(value, ensure_ascii=False, indent=indent)
 
 
+def jsonPreview(value, limit=20000):
+    """The JSON text of value (indented), made only up to about limit characters, then "...".
+
+    Making the whole text of a very big object or list on every arrow key would make the window slow.
+    """
+    parts, size = [], 0
+    for chunk in json.JSONEncoder(ensure_ascii=False, indent=2).iterencode(value):
+        parts.append(chunk)
+        size += len(chunk)
+        if size > limit:
+            return "".join(parts)[:limit] + "\n..."
+    return "".join(parts)
+
+
 def isContainer(value):
     return isinstance(value, (dict, list))
 
@@ -513,11 +527,12 @@ def toCsv(node, delimiter=","):
 
 # ----- whole-document tools -----
 
-def sortKeys(value, recursive=True):
+def sortKeys(value, recursive=True, descending=False):
     if isinstance(value, dict):
-        return {k: sortKeys(value[k], recursive) if recursive else value[k] for k in sorted(value, key=str.lower)}
+        order = sorted(value, key=lambda k: (k.lower(), k), reverse=descending)
+        return {k: sortKeys(value[k], recursive, descending) if recursive else value[k] for k in order}
     if isinstance(value, list) and recursive:
-        return [sortKeys(item, True) for item in value]
+        return [sortKeys(item, True, descending) for item in value]
     return value
 
 

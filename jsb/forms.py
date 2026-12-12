@@ -10,26 +10,84 @@ when the input gets focus. Ctrl+Enter accepts a form from any field, Escape canc
 import ui
 import wx
 
+from . import winfix
 
+_pending = []
+_hooked = [False]
+
+
+def _log(text):
+    try:
+        from . import appstate
+        appstate.logError(text)
+    except Exception:
+        pass
+
+
+def _flash(owner):
+    try:
+        top = wx.GetTopLevelParent(owner) if owner is not None else None
+        if top is not None:
+            top.RequestUserAttention()
+    except Exception:
+        pass
+
+
+def _onActivateApp(event):
+    event.Skip()
+    if event.GetActive() and _pending:
+        wx.CallAfter(_showPending)
+
+
+def _showPending():
+    while _pending and winfix.appActive():
+        _pending.pop(0)()
+
+
+def whenActive(show, owner=None):
+    """Run show() now when this program is in front, else when the person comes back to it.
+
+    A box opened while another program is in front can stay hidden behind it and lock the window, so
+    messages that need no answer wait; the taskbar button flashes meanwhile.
+    """
+    if winfix.appActive():
+        show()
+        return
+    app = wx.GetApp()
+    if app is not None and not _hooked[0]:
+        app.Bind(wx.EVT_ACTIVATE_APP, _onActivateApp)
+        _hooked[0] = True
+    _pending.append(show)
+    _flash(owner)
+
+
+def _box(parent, message, caption, style):
+    """A message box owned by a shown window; it stays on top when this program is not in front."""
+    owner = winfix.ownerFor(parent)
+    if not winfix.appActive():
+        style |= wx.STAY_ON_TOP
+        _flash(owner)
+    with wx.MessageDialog(owner, message, caption or _("JSON Builder"), style) as dlg:
+        return dlg.ShowModal()
 
 
 def showError(parent, message):
-    try:
-        from .common import logError
-        logError(f"Shown to the user: {message}")
-    except ImportError:
-        pass
-    ui.message(message)
-    wx.MessageBox(message, _("JSON Builder"), wx.OK | wx.ICON_WARNING, parent)
+    _log(f"Shown to the user: {message}")
+    whenActive(lambda: _box(parent, message, None, wx.OK | wx.ICON_WARNING), parent)
 
 
 def showInfo(parent, message, title=None):
-    wx.MessageBox(message, title or _("JSON Builder"), wx.OK | wx.ICON_INFORMATION, parent)
+    whenActive(lambda: _box(parent, message, title, wx.OK | wx.ICON_INFORMATION), parent)
 
 
 def confirm(parent, message):
-    return wx.MessageBox(message, _("JSON Builder"), wx.YES_NO | wx.NO_DEFAULT | wx.ICON_QUESTION,
-                         parent) == wx.YES
+    return _box(parent, message, None, wx.YES_NO | wx.NO_DEFAULT | wx.ICON_QUESTION) == wx.ID_YES
+
+
+def askYesNoCancel(parent, message):
+    """Returns "yes", "no" or "cancel" (also for Escape)."""
+    answer = _box(parent, message, None, wx.YES_NO | wx.CANCEL | wx.ICON_QUESTION)
+    return {wx.ID_YES: "yes", wx.ID_NO: "no"}.get(answer, "cancel")
 
 
 def pickOne(parent, prompt, choices, selection=0):
@@ -235,12 +293,13 @@ class FormDialog(wx.Dialog):
             else:
                 sizer.Add(wx.StaticText(self, label=label), 0, wx.LEFT | wx.RIGHT | wx.TOP, 8)
                 if kind == "multiline":
-                    ctrl = wx.TextCtrl(self, value=default or "", style=wx.TE_MULTILINE | wx.TE_RICH2,
-                                       size=(-1, 150))
+                    ctrl = winfix.fastText(wx.TextCtrl(self, value=default or "",
+                                                       style=wx.TE_MULTILINE | wx.TE_RICH2, size=(-1, 150)))
                     proportion = 1
                 elif kind == "info":
-                    ctrl = wx.TextCtrl(self, value=default or "",
-                                       style=wx.TE_MULTILINE | wx.TE_READONLY | wx.TE_RICH2, size=(-1, 120))
+                    ctrl = winfix.fastText(wx.TextCtrl(self, value=default or "",
+                                                       style=wx.TE_MULTILINE | wx.TE_READONLY | wx.TE_RICH2,
+                                                       size=(-1, 120)))
                     proportion = 1
                 elif kind == "choice":
                     ctrl = wx.Choice(self, choices=choices)
@@ -257,7 +316,7 @@ class FormDialog(wx.Dialog):
                             ctrl.Check(index)
                     proportion = 1
                 else:
-                    ctrl = wx.TextCtrl(self, value=default or "")
+                    ctrl = winfix.fastText(wx.TextCtrl(self, value=default or ""))
                     proportion = 0
                 sizer.Add(ctrl, proportion, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
             self._controls[key] = ctrl
