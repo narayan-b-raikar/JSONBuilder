@@ -15,11 +15,12 @@ Every part of a document is one table:
 
 Up and Down move between rows, Left and Right between columns (the column name and value are spoken).
 Enter opens an object or list in a cell; Backspace goes back up to the same row and column.
+F6 moves between the table and the cell details. F1 lists all keys. Every menu item has an Alt letter.
 
 ## What it does
 
-- Open JSON, JSON Lines, JSON with comments and trailing commas; reading errors show line and column and
-  open the text at the mistake.
+- Open JSON, JSON Lines, JSON with comments and trailing commas (UTF-8, UTF-16 or Windows-1252); reading
+  errors show line and column and open the text at the mistake. Close the file with Ctrl+W or Ctrl+F4.
 - Edit any cell with its type (text, number, true/false, null, object, list); edit as JSON text; edit the
   whole document as text.
 - Rows: add with a form of all columns, insert, duplicate, move, delete. Keys: add, rename, move, delete.
@@ -36,3 +37,16 @@ Enter opens an object or list in a cell; Backspace goes back up to the same row 
 - From source: `run_from_source.bat` (Python 3.10 or later with `pip install -r requirements.txt`).
 - Tests: `run_tests.bat`.
 - Portable program: `build_exe.bat` makes `dist\JSONBuilder`. Installer: `build_installer.cmd` (NSIS 3).
+
+## Changes
+
+- 1.1.0: File, Close the file (Ctrl+W or Ctrl+F4) asks to save changes and leaves an empty document. Quick with
+  long Kannada text (Nirmala UI font, Windows automatic font choice off). A message box opened while another program
+  is in front no longer hides and locks the window; a file given at start opens after the window is shown. More
+  shortcuts (Ctrl+Shift+O recent files, Ctrl+Shift+X export CSV, Ctrl+Shift+L fill column, Ctrl+1 to Ctrl+6 change
+  type, Ctrl+Shift+I statistics, F6 cell details), Alt letters on every menu item, Ctrl+Shift+Up/Down sort the keys
+  of an object. A file that could not be read is no longer overwritten by Save after a cancelled correction.
+  Delete and Insert in the cell details no longer delete or add table rows. UTF-16 files without BOM open. The
+  details of a very big value are made only in part, so the arrow keys stay quick. The build no longer stops
+  without a locale folder. Errors that nothing caught and a window that stops answering are written to
+  data\errors.log.

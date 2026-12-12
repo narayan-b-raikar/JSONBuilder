@@ -7,7 +7,7 @@ import builtins
 import gettext
 import locale
 
-LANGUAGES = (("auto", "Windows language"), ("en", "English"), ("kn", "à²•à²¨à³à²¨à²¡ (Kannada)"))
+LANGUAGES = (("auto", "Windows language"), ("en", "English"), ("kn", "ಕನ್ನಡ (Kannada)"))
 _current = "en"
 
 

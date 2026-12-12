@@ -1,0 +1,46 @@
+# Runs the tests and builds the portable program on Windows for every push and pull request.
+# The built folder dist\JSONBuilder can be downloaded from the run's page (Artifacts).
+name: Windows tests and build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the Python packages
+        run: python -m pip install --upgrade pip wxPython pyinstaller accessible-output2
+      - name: Check imports and names
+        run: python tests\check_imports_and_names.py
+      - name: Model tests
+        run: python tests\test_model.py
+      - name: Window tests
+        run: python tests\test_window.py
+      - name: Build the portable program
+        run: python -m PyInstaller --noconfirm --clean JSONBuilder.spec
+      - name: Check that the program starts
+        shell: pwsh
+        run: |
+          if (-not (Test-Path dist\JSONBuilder\JSONBuilder.exe)) { throw "JSONBuilder.exe was not made" }
+          $p = Start-Process dist\JSONBuilder\JSONBuilder.exe -PassThru
+          Start-Sleep -Seconds 8
+          if ($p.HasExited) { throw "JSONBuilder.exe stopped at once (exit code $($p.ExitCode))" }
+          Stop-Process -Id $p.Id -Force
+          if (Test-Path dist\JSONBuilder\data\errors.log) { Get-Content dist\JSONBuilder\data\errors.log }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JSONBuilder-portable
+          path: |
+            dist/JSONBuilder
+            !dist/JSONBuilder/data

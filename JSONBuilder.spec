@@ -60,7 +60,8 @@ for folder in ("locale",):
     target = os.path.join(dist, folder)
     if os.path.isdir(target):
         shutil.rmtree(target)
-    shutil.copytree(os.path.join(root, folder), target, ignore=shutil.ignore_patterns("*.po"))
+    if os.path.isdir(os.path.join(root, folder)):  # no translations yet: the build must not stop here
+        shutil.copytree(os.path.join(root, folder), target, ignore=shutil.ignore_patterns("*.po"))
 for name in ("README.md", "LICENSE"):
     if os.path.exists(os.path.join(root, name)):
         shutil.copy2(os.path.join(root, name), dist)
