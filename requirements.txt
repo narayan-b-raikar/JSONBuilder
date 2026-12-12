@@ -1,0 +1,3 @@
+wxPython>=4.2
+# speaks through NVDA, JAWS and other screen readers
+accessible-output2

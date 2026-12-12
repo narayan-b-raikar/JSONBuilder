@@ -1,0 +1,9 @@
+data/
+dist/
+build/
+installer/output/
+__pycache__/
+*.pyc
+
+# private notes for the next working session
+HANDOFF.md
