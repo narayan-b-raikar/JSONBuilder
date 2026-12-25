@@ -3,5 +3,5 @@
 
 """JSON Builder: see, edit and build JSON files as tables."""
 
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 APP_NAME = "JSON Builder"

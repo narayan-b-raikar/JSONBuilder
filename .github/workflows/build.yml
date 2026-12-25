@@ -38,6 +38,16 @@ jobs:
           if ($p.HasExited) { throw "JSONBuilder.exe stopped at once (exit code $($p.ExitCode))" }
           Stop-Process -Id $p.Id -Force
           if (Test-Path dist\JSONBuilder\data\errors.log) { Get-Content dist\JSONBuilder\data\errors.log }
+      - name: Check that the installer can be made
+        shell: pwsh
+        run: |
+          $nsis = Get-Command makensis.exe -ErrorAction SilentlyContinue
+          if (-not $nsis) {
+            choco install nsis -y --no-progress
+            $env:Path += ";${env:ProgramFiles(x86)}\NSIS;${env:ProgramFiles}\NSIS"
+          }
+          makensis /V2 /DVERSION=0.0.0 installer\JSONBuilder.nsi
+          if ($LASTEXITCODE -ne 0) { exit 1 }
       - uses: actions/upload-artifact@v4
         with:
           name: JSONBuilder-portable
