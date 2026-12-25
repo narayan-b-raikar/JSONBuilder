@@ -184,6 +184,88 @@ frame.Move(-30000, -30000)
 winfix.keepOnScreen(frame)
 check("window moved back to the screen", wx.Display.GetFromWindow(frame) != wx.NOT_FOUND, str(frame.GetPosition()))
 
+# the big text window
+from jsb import texteditor  # noqa: E402
+check("line and column", texteditor.lineColumn("ab\ncd\nef", 4) == (2, 2))
+check("line start", texteditor.lineStart("ab\ncd\nef", 3) == 6 and texteditor.lineStart("ab", 9) == 0)
+check("find goes round the end", texteditor.findText("Ka ka KA", "ka", 7) == 0
+      and texteditor.findText("Ka ka KA", "ka", 1) == 3)
+check("find backwards", texteditor.findText("ಕನ್ನಡ ಕನ್ನಡ", "ಕನ್ನಡ", 6, forward=False) == 0)
+check("counts", texteditor.counts("one two\nthree") == (13, 3, 2))
+check("long text", texteditor.isLongText("x" * 101) and texteditor.isLongText("a\nb")
+      and not texteditor.isLongText("short") and not texteditor.isLongText(5))
+
+story = "ಒಂದು ಊರಿನಲ್ಲಿ\n" * 400
+frame.setDocument(model.Document({"title": "T", "story": story, "count": 3,
+                                  "people": [{"name": "Ann", "note": "x"}, {"name": "Bob"}]}), announce=False)
+opened = []
+
+
+def fakeEdit(parent, title, text, keep, wrap=True, error=None):
+    opened.append((title, text, wrap))
+    return keep(text + "end") is None
+
+
+realEdit = texteditor.editText
+texteditor.editText = fakeEdit
+frame.selectRow(1)
+frame.col = 1
+check("a text cell can be edited in the big window", frame.canEditText())
+frame.editCell()
+check("F2 on a long text opens the big window", opened and opened[-1][1] == story
+      and frame.doc.root["story"] == story + "end", str(opened[-1][0] if opened else None))
+frame.undo()
+check("undo the big window's change", frame.doc.root["story"] == story)
+frame.selectRow(2)
+frame.col = 1
+check("a number cell is not a text", not frame.canEditText())
+frame.col = 0
+check("the key column is not a text", not frame.canEditText())
+frame.selectRow(3)
+frame.col = 1
+frame.activate()
+frame.selectRow(1)
+frame.col = frame.table.columns.index("note")
+check("a missing value of a record can get a text", frame.canEditText())
+frame.editLongText()
+check("Shift+F2 adds the text to the record", frame.doc.root["people"][1]["note"] == "end",
+      str(frame.doc.root["people"][1]))
+frame.goTo([])
+
+# the whole document as text: a mistake keeps the window open, a good text replaces the document
+
+
+def fakeDocEdit(parent, title, text, keep, wrap=True, error=None):
+    opened.append(("doc", keep('{"a": 1,,}'), wrap))
+    return keep('{"b": 2}') is None
+
+
+texteditor.editText = fakeDocEdit
+del frame._textEditor  # the test above replaced it
+frame.editDocumentText()
+check("a mistake in the document text is reported with its line", getattr(opened[-1][1], "line", None) == 1
+      and opened[-1][2] is False, str(opened[-1]))
+check("a good document text replaces the document", frame.doc.root == {"b": 2})
+texteditor.editText = realEdit
+
+dlg = texteditor.TextEditor(frame, "Test", "first line\nಎರಡನೇ ಸಾಲು\nthird line", lambda text: kept.append(text))
+kept = []
+dlg.box.AppendText("\nmore")
+dlg.box.MarkDirty()
+check("typing makes changes", dlg.changed())
+check("Ctrl+S keeps the text", dlg.keep() and kept[-1].endswith("more") and not dlg.changed() and dlg.kept)
+dlg.goTo(2, 3)
+check("go to a line", texteditor.lineColumn(dlg.box.GetValue(), dlg.box.GetInsertionPoint()) == (2, 3))
+dlg._query = "third"
+dlg.findNext(1)
+start, end = dlg.box.GetSelection()
+check("find selects the text", dlg.box.GetValue()[start:end] == "third", str((start, end)))
+texteditor.showError = lambda parent, text: shown.append(text)
+dlg._keep = lambda text: "Wrong."
+dlg.box.MarkDirty()
+check("an error keeps the window open", not dlg.keep() and shown and shown.pop() == "Wrong.")
+dlg.Destroy()
+
 from jsb import i18n  # noqa: E402
 check("Kannada name of the language is readable", dict(i18n.LANGUAGES)["kn"].startswith("\u0c95\u0ca8\u0ccd\u0ca8\u0ca1"),
       dict(i18n.LANGUAGES)["kn"])

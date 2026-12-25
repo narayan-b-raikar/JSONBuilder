@@ -14,7 +14,7 @@ import os
 import ui
 import wx
 
-from . import APP_NAME, VERSION, appstate, model, winfix
+from . import APP_NAME, VERSION, appstate, model, texteditor, winfix
 from .forms import FormDialog, askText, askYesNoCancel, confirm, pickOne, showError, showInfo
 from .model import JsonError, NO_VALUE, VALUE_COLUMN
 
@@ -203,6 +203,7 @@ class MainFrame(wx.Frame):
                 Cmd(_("Redo"), self.redo, "Ctrl+Y", lambda: bool(self.doc.redoStack)),
                 SEP,
                 Cmd(_("Edit the cell..."), self.editCell, "F2", hasRow),
+                Cmd(_("Edit the text in a big window..."), self.editLongText, "Shift+F2", self.canEditText),
                 Cmd(_("Edit the value as JSON text..."), self.editAsJson, "Ctrl+E", hasValue),
                 Cmd(_("Edit the whole document as text..."), self.editDocumentText, "Ctrl+Shift+E"),
                 SEP,
@@ -524,7 +525,12 @@ class MainFrame(wx.Frame):
     def _showDetails(self):
         row = self.currentRow()
         if row is None:
-            self.details.SetValue(_("Empty. Insert adds a row.") if self.kind() != "scalar" else "")
+            if self.kind() == "scalar":
+                self.details.SetValue("")
+            elif not self.doc.path and not self.at:
+                self.details.SetValue(_("Empty. Insert adds a row, Ctrl+O opens a file, F1 lists the keys."))
+            else:
+                self.details.SetValue(_("Empty. Insert adds a row."))
             return
         headers = self.table.headers()
         lines = []
@@ -610,7 +616,7 @@ class MainFrame(wx.Frame):
         if wx.Window.FindFocus() is self.details and not event.HasAnyModifiers() and key in (
                 wx.WXK_DELETE, wx.WXK_NUMPAD_DELETE, wx.WXK_INSERT, wx.WXK_NUMPAD_INSERT):
             # these keys work on the table; in the read-only details box they must not delete or add rows
-            ui.message(_("The cell details are read-only. F6 goes back to the table."))
+            ui.message(_("The cell details are read-only. F2 edits the cell, F6 goes back to the table."))
             return
         event.Skip()
 
@@ -1097,6 +1103,9 @@ class MainFrame(wx.Frame):
             self._changed(row, say=_("Saved."))
             return
         value = self.doc.node(path)
+        if texteditor.isLongText(value):  # a long text is easier to edit in the big text window
+            self.editLongText()
+            return
         header = self.table.headers()[self.col]
         answer = self.askValue(_("Edit {name}").format(name=header if kind == "records" else model.pathString(path)),
                                value)
@@ -1123,66 +1132,66 @@ class MainFrame(wx.Frame):
         self._textEditor(self._text(fmt="json"))
 
     def _textEditor(self, text, error=None, apply=True):
-        """The whole document as text; OK checks it and shows where a mistake is.
+        """The whole document as text in the big text window; keeping checks it and shows where a mistake is.
 
         apply: put the result in the document (undo keeps the old one). Without apply the (value, format) is
-        returned. Returns None when cancelled.
+        returned. Returns None when nothing was kept.
         """
-        dlg = wx.Dialog(self, title=_("Edit the whole document as text"), size=(900, 680),
-                        style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
-        sizer = wx.BoxSizer(wx.VERTICAL)
-        sizer.Add(wx.StaticText(dlg, label=_("&JSON text (Ctrl+Enter checks and keeps it)")), 0, wx.ALL, 6)
-        box = winfix.fastText(wx.TextCtrl(dlg, style=wx.TE_MULTILINE | wx.TE_RICH2 | wx.HSCROLL | wx.TE_PROCESS_TAB))
-        box.ChangeValue(text)  # after the font is set, so a long Kannada text is laid out once
-        sizer.Add(box, 1, wx.EXPAND | wx.ALL, 6)
-        buttons = wx.StdDialogButtonSizer()
-        ok = wx.Button(dlg, wx.ID_OK, _("OK"))
-        buttons.AddButton(ok)
-        buttons.AddButton(wx.Button(dlg, wx.ID_CANCEL, _("Cancel")))
-        buttons.Realize()
-        sizer.Add(buttons, 0, wx.ALL | wx.EXPAND, 6)
-        dlg.SetSizer(sizer)
         result = {}
 
-        def place(err):
-            if err.line:
-                pos = box.XYToPosition(max(0, err.column - 1), err.line - 1)
-                if pos >= 0:
-                    box.SetInsertionPoint(pos)
-            box.SetFocus()
-
-        def accept(event=None):
+        def keep(newText):
             try:
-                result["value"], result["fmt"] = model.parse(box.GetValue())
+                value, fmt = model.parse(newText)
             except JsonError as err:
-                showError(dlg, str(err))
-                place(err)
-                return
-            dlg.EndModal(wx.ID_OK)
-
-        def key(event):
-            if event.GetKeyCode() in (wx.WXK_RETURN, wx.WXK_NUMPAD_ENTER) and event.ControlDown():
-                accept()
-                return
-            event.Skip()
-        ok.Bind(wx.EVT_BUTTON, accept)
-        dlg.Bind(wx.EVT_CHAR_HOOK, key)
-        dlg.SetEscapeId(wx.ID_CANCEL)
-        box.SetFocus()
-        if error is not None:
-            wx.CallAfter(place, error)
-        try:
-            if dlg.ShowModal() != wx.ID_OK:
-                return None
-        finally:
-            dlg.Destroy()
-        if not apply:
-            return result["value"], result["fmt"]
-        self.doc.replaceNode([], result["value"], _("edit as text"))
-        self.at = []
-        self.refresh(row=0, keepFilter=False)
-        ui.message(_("Saved."))
+                return err
+            result["value"], result["fmt"] = value, fmt
+            if apply:
+                self.doc.replaceNode([], value, _("edit as text"))
+                self.at = []
+                self.refresh(row=0, keepFilter=False)
+            return None
+        texteditor.editText(self, _("Edit the whole document as text"), text, keep, wrap=False, error=error)
+        if "value" not in result:
+            return None
+        if apply:
+            ui.message(_("Saved."))
         return result["value"], result["fmt"]
+
+    def canEditText(self):
+        """The cell holds a text, is empty (null) or is a missing value of a record."""
+        if self.currentRow() is None:
+            return False
+        kind = self.kind()
+        if kind in ("object", "array") and self.col != 1 or kind == "scalar" and self.col != 0:
+            return False
+        path = self.cellPath()
+        if path is None:
+            return kind == "records" and self._column() is not None
+        value = self.doc.node(path)
+        return isinstance(value, str) or value is None
+
+    def editLongText(self):
+        """The text of the cell in the big text window."""
+        if not self.canEditText():
+            ui.message(_("This cell is not a text. F2 edits it."))
+            return
+        row = self.currentRow()
+        path = self.cellPath()
+        if path is None:  # a record without this key: the text is added to it
+            path = self.at + [self.table.rows[row], self._column()]
+            text = ""
+        else:
+            value = self.doc.node(path)
+            text = value if isinstance(value, str) else ""
+        name = self.table.headers()[self.col] if self.kind() == "records" else model.pathString(path)
+
+        def keep(newText):
+            self.doc.set(path, newText, _("edit"))
+            self._changed(row)
+            return None
+        if texteditor.editText(self, _("Text of {name}").format(name=name), text, keep):
+            ui.message(_("Saved."))
+        self.list.SetFocus()
 
     def copyCell(self):
         if wx.Window.FindFocus() is self.details:
@@ -1771,7 +1780,10 @@ class MainFrame(wx.Frame):
             "Up, Down: rows. Left, Right: columns (the column name and the value are spoken).\n"
             "Shift+Home, Shift+End: first or last column. Ctrl+K: say the cell again.\n"
             "Enter: open the object or list in the cell, or edit a plain value. Backspace: go back up.\n"
-            "F2: edit the cell. Ctrl+E: edit as JSON text. Insert: add a row (a form with all columns) or a key.\n"
+            "F2: edit the cell (a long text opens in a big text window). Shift+F2: edit the text in the big window. "
+            "Ctrl+E: edit as JSON text. Insert: add a row (a form with all columns) or a key.\n"
+            "In the big text window: Ctrl+S keeps the text, Ctrl+Enter keeps it and closes, Escape closes, Ctrl+F "
+            "finds, Ctrl+G goes to a line, Ctrl+I says where you are, F1 lists its keys.\n"
             "Ctrl+Insert: insert before. Ctrl+D: duplicate. Alt+Up, Alt+Down: move. Delete: delete. Ctrl+R: rename "
             "a key.\n"
             "Alt+Left, Alt+Right: move a column. Ctrl+F2: rename a column. Ctrl+Alt+Insert: add a column.\n"

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.0 - 2026-12-25
+* A big text window for long text. F2 on a long text opens it; Shift+F2 opens it for any text.
+  Word wrap, Ctrl+F find, Ctrl+G go to line, Ctrl+I line, column and word count, Ctrl+O read a text file,
+  Ctrl+Shift+S write a text file, Ctrl+S keep, Ctrl+Enter keep and close, Escape asks before changes are lost.
+* Editing the whole document as text (Ctrl+Shift+E) uses the same window.
+* F2 in the cell details edits the cell. An empty new document says how to open a file and list the keys.
+* Each GitHub release gets the portable zip and the installer automatically.
+
 ## 1.5.0 - 2026-12-12
 * Close file.
 * Kannada text.
