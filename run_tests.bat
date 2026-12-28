@@ -18,6 +18,7 @@ set FAILED=
 call :run tests\check_imports_and_names.py
 call :run tests\test_model.py
 call :run tests\test_window.py
+call :run tests\test_context_menus.py
 if defined FAILED exit /b 1
 exit /b 0
 

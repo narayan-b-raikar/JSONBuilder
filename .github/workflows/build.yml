@@ -27,6 +27,8 @@ jobs:
         run: python tests\test_model.py
       - name: Window tests
         run: python tests\test_window.py
+      - name: Applications key, Shift+F10 and right click
+        run: python tests\test_context_menus.py
       - name: Build the portable program
         run: python -m PyInstaller --noconfirm --clean JSONBuilder.spec
       - name: Check that the program starts

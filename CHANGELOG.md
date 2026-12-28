@@ -1,6 +1,11 @@
 # Changelog
 
-## 1.6.0 - 2026-12-25
+## 1.6.0 - unreleased
+* The Applications key, Shift+F10 and a right click open a fuller menu in the table: open, edit, copy, paste,
+  add, delete and go up come first, then the Edit, View, Row, Column and Value menus as before. A right click
+  is about the cell under the pointer, and the menu opens at the selected row.
+* The tree of the document had no such menu; now it has one (go there, open the branch, copy the path or the
+  value). The cell details, the big text window and the lists to choose from have menus of their commands too.
 * A big text window for long text. F2 on a long text opens it; Shift+F2 opens it for any text.
   Word wrap, Ctrl+F find, Ctrl+G go to line, Ctrl+I line, column and word count, Ctrl+O read a text file,
   Ctrl+Shift+S write a text file, Ctrl+S keep, Ctrl+Enter keep and close, Escape asks before changes are lost.

@@ -111,14 +111,13 @@ check("Ctrl+Shift+Down sorts object keys Z to A", list(frame.doc.root) == ["user
       str(list(frame.doc.root)))
 frame.undo()
 
-# the Applications-key menu reuses the ids of the menu bar (no new handlers each time)
+# the Applications-key menu binds nothing new on the window, however often it opens
+from jsb import ctxmenu  # noqa: E402
 before = len(frame._handlers)
-menu = wx.Menu()
-for title, entries in frame._spec:
-    sub = wx.Menu()
-    frame._fill(sub, entries, popup=True)
-    menu.AppendSubMenu(sub, title)
-menu.Destroy()
+for entries in (frame.cellMenu(), frame.detailsMenu()):
+    menu, handlers = ctxmenu.build(entries)
+    check("a menu of the Applications key is made", menu.GetMenuItemCount() > 8 and len(handlers) > 8)
+    menu.Destroy()
 check("popup menu binds nothing new", len(frame._handlers) == before)
 check("every menu item has an Alt letter", all("&" in mainframe.autoMnemonics([x])[0] for x in ["Save", "Open..."]))
 check("automatic Alt letters are different", mainframe.autoMnemonics(["Save", "Save as...", "&Open"])
