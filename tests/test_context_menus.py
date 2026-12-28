@@ -16,6 +16,7 @@ import wx  # noqa: E402
 import jsb.i18n  # noqa: E402,F401
 import menuprobe  # noqa: E402
 from jsb import appstate, model  # noqa: E402
+menuprobe.orLeaveOut()
 
 failures = []
 
