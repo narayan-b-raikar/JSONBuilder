@@ -5,7 +5,8 @@
 
 Keys in the table: Up and Down move between rows, Left and Right between columns (the column name and value
 are spoken), Enter opens an object or list in the cell (or edits a plain value), Backspace goes back up,
-F2 edits the cell, Insert adds, Delete deletes. Everything is also in the menus and on the Applications key.
+F2 edits the cell, Insert adds, Delete deletes. Everything is also in the menus and on the Applications key,
+which opens a menu for the cell, for the cell details, in the tree and in the big text window.
 """
 
 import copy
@@ -14,7 +15,7 @@ import os
 import ui
 import wx
 
-from . import APP_NAME, VERSION, appstate, model, texteditor, winfix
+from . import APP_NAME, VERSION, appstate, ctxmenu, model, texteditor, winfix
 from .forms import FormDialog, askText, askYesNoCancel, confirm, pickOne, showError, showInfo
 from .model import JsonError, NO_VALUE, VALUE_COLUMN
 
@@ -131,7 +132,6 @@ class MainFrame(wx.Frame):
         self.findState = {"text": "", "keys": True, "values": True, "case": False, "whole": False, "hits": [],
                           "index": -1}
         self._handlers = {}
-        self._ids = {}               # Cmd -> menu item id, so the Applications-key menu uses the same ids
 
         panel = wx.Panel(self)
         sizer = wx.BoxSizer(wx.VERTICAL)
@@ -151,6 +151,7 @@ class MainFrame(wx.Frame):
         self.list.Bind(wx.EVT_LIST_ITEM_SELECTED, lambda e: self._showDetails())
         self.list.Bind(wx.EVT_LIST_ITEM_ACTIVATED, lambda e: self.activate())
         self.list.Bind(wx.EVT_CONTEXT_MENU, self._onContextMenu)
+        ctxmenu.bind(self.details, self.detailsMenu, run=self.runAction)
         self.list.Bind(wx.EVT_LIST_COL_CLICK, self._onColumnClick)
         self.Bind(wx.EVT_MENU_OPEN, self._onMenuOpen)
         self.Bind(wx.EVT_CLOSE, self._onClose)
@@ -302,8 +303,7 @@ class MainFrame(wx.Frame):
             ]),
         ]
 
-    def _fill(self, menu, entries, popup=False):
-        """Fill a menu. popup: reuse the ids of the menu bar, so no new handlers are bound each time."""
+    def _fill(self, menu, entries):
         labels = autoMnemonics([e[0] if isinstance(e, tuple) else e.label for e in entries if e is not SEP])
         names = iter(labels)
         for entry in entries:
@@ -311,16 +311,12 @@ class MainFrame(wx.Frame):
                 menu.AppendSeparator()
             elif isinstance(entry, tuple):
                 sub = wx.Menu()
-                self._fill(sub, entry[1], popup)
+                self._fill(sub, entry[1])
                 menu.AppendSubMenu(sub, next(names))
             else:
                 label = next(names) + (f"\t{entry.key}" if entry.key else "")
-                if popup and entry in self._ids:
-                    menu.Append(self._ids[entry], label)
-                    continue
                 item = menu.Append(wx.ID_ANY, label)
                 self._handlers[item.GetId()] = entry
-                self._ids[entry] = item.GetId()
                 self.Bind(wx.EVT_MENU, lambda e, c=entry: self.run(c), item)
         return menu
 
@@ -375,32 +371,59 @@ class MainFrame(wx.Frame):
         import traceback
         appstate.logError(f"{error}\n{traceback.format_exc()}")
 
+    # ----- the menus of the Applications key -----
+
     def _onContextMenu(self, event):
-        """Applications key: Edit, Row, Column and Value items in one menu."""
-        menu = wx.Menu()
+        if event.GetPosition() != wx.DefaultPosition:  # a right click: the menu is about the cell clicked
+            column = self.list.HitTestSubItem(self.list.ScreenToClient(event.GetPosition()))[2]
+            if self.table and 0 <= column < len(self.table.headers()):
+                self.col = column
+                self._showDetails()
+        ctxmenu.show(self.list, event, self.cellMenu, onSelect=self._showDetails, run=self.runAction)
+
+    def _command(self, handler):
+        """The menu command that runs handler, as an entry of a menu of the Applications key."""
+        def find(entries):
+            for entry in entries:
+                if isinstance(entry, tuple):
+                    found = find(entry[1])
+                    if found:
+                        return found
+                elif entry is not SEP and entry.handler == handler:
+                    return entry
+            return None
+        return self._entry(find(self._spec))
+
+    def _entry(self, cmd):
+        try:
+            enabled = cmd.enabled is None or bool(cmd.enabled())
+        except Exception:
+            enabled = True
+        return (cmd.label + (f"\t{cmd.key}" if cmd.key else ""), lambda: self.run(cmd), enabled)
+
+    def _entries(self, entries):
+        return [None if entry is SEP else (entry[0], self._entries(entry[1])) if isinstance(entry, tuple)
+                else self._entry(entry) for entry in entries]
+
+    def cellMenu(self):
+        """The menu of the table: first what is done most with a cell, then the menus that work on it."""
+        do = self._command
+        menu = [do(self.activate), do(self.editCell)] + ([do(self.editLongText)] if self.canEditText() else [])
+        menu += [None, do(self.copyCell), do(self.pasteCell), None, do(self.addRow), do(self.deleteRow), None,
+                 do(self.goUp), None]
         wanted = (_("&Edit"), _("&View"), _("&Row"), _("&Column"), _("Val&ue"))
-        for title, entries in self._spec:
-            if title in wanted:
-                sub = wx.Menu()
-                self._fill(sub, entries, popup=True)
-                menu.AppendSubMenu(sub, title)
-        for item in self._walk(menu):
-            cmd = self._handlers.get(item.GetId())
-            if cmd is not None and cmd.enabled is not None:
-                try:
-                    item.Enable(bool(cmd.enabled()))
-                except Exception:
-                    item.Enable(True)
-        position = event.GetPosition()
-        if position == wx.DefaultPosition:
-            # Applications key: open the menu at the selected row, not where the mouse happens to be
-            line = self.list.GetFirstSelected()
-            rect = self.list.GetItemRect(line) if line >= 0 else wx.Rect(0, 0, 0, 0)
-            position = wx.Point(rect.x + 20, rect.y + rect.height)
-        else:
-            position = self.list.ScreenToClient(position)
-        self.list.PopupMenu(menu, position)
-        menu.Destroy()
+        return menu + [(title, self._entries(entries)) for title, entries in self._spec if title in wanted]
+
+    def detailsMenu(self):
+        """The menu of the cell details: their text, and the cell they are about."""
+        do = self._command
+        selected, whole = self.details.GetStringSelection(), self.details.GetValue()
+        return [(_("Copy the selected text") + "\tCtrl+C", lambda: copyText(selected), bool(selected)),
+                (_("Copy all the details"), lambda: copyText(whole), bool(whole)),
+                (_("Select all") + "\tCtrl+A", self.details.SelectAll, bool(whole)), None,
+                do(self.editCell), do(self.editLongText), do(self.editAsJson), None,
+                do(self.copyPath), do(self.showText), None,
+                (_("Back to the table") + "\tF6", self.list.SetFocus)]
 
     # ===== the table =====
 
@@ -1799,7 +1822,9 @@ class MainFrame(wx.Frame):
             "Ctrl+Shift+O: recent files. Ctrl+W or Ctrl+F4: close the file.\n"
             "Ctrl+I: import CSV, Ctrl+Shift+X: export the table as CSV. Ctrl+Shift+I: statistics. F7: check against a "
             "schema.\n"
-            "Applications key: the Edit, View, Row, Column and Value menus together."))
+            "Applications key, Shift+F10 or a right click: a menu for the cell (open, edit, copy, paste, add, delete, "
+            "and the Edit, View, Row, Column and Value menus). There is one in the cell details, in the tree and in "
+            "the big text window too."))
 
     def _onClose(self, event):
         if event.CanVeto() and not self._confirmDiscard():
@@ -1834,10 +1859,26 @@ class TreeDialog(wx.Dialog):
         self.tree.Expand(top)
         self.tree.Bind(wx.EVT_TREE_ITEM_EXPANDING, self._onExpand)
         self.tree.Bind(wx.EVT_TREE_ITEM_ACTIVATED, lambda e: self._choose())
+        ctxmenu.bind(self.tree, self.itemMenu)
         go.Bind(wx.EVT_BUTTON, lambda e: self._choose())
         self.SetEscapeId(wx.ID_CANCEL)
         self._select(start)
         self.tree.SetFocus()
+
+    def itemMenu(self):
+        """The menu of the Applications key on the selected place."""
+        item = self.tree.GetSelection()
+        if not item.IsOk():
+            return []
+        path = self.tree.GetItemData(item)
+        value = model.getAt(self.root, path)
+        opened = self.tree.IsExpanded(item)
+        return [(_("&Go there") + "\tEnter", self._choose),
+                (_("Close this branch") + "\tLeft" if opened else _("Open this branch") + "\tRight",
+                 lambda: self.tree.Toggle(item), self.tree.ItemHasChildren(item)), None,
+                (_("Copy the path"), lambda: copyText(model.pathString(path))),
+                (_("Copy the value"), lambda: copyText(value if isinstance(value, str)
+                                                       else model.toJsonText(value, indent=2)))]
 
     def _label(self, name, value):
         kind = model.kindOf(value)

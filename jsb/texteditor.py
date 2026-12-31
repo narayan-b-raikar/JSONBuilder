@@ -8,13 +8,14 @@ Keys (also shown with F1 in the window):
     (and asks when there are changes that were not kept).
     Ctrl+F find, F3 and Shift+F3 next and previous, Ctrl+G go to a line, Ctrl+I say where the cursor is,
     Ctrl+O read a text file into the window, Ctrl+Shift+S write the text to a file.
+    The Applications key, Shift+F10 or a right click opens a menu of these and of cut, copy and paste.
 """
 import os
 
 import ui
 import wx
 
-from . import winfix
+from . import ctxmenu, winfix
 from .forms import askText, askYesNoCancel, showError, showInfo
 
 
@@ -108,6 +109,7 @@ class TextEditor(wx.Dialog):
         self.Bind(wx.EVT_BUTTON, lambda e: self.close(), id=wx.ID_CANCEL)
         self.Bind(wx.EVT_CLOSE, lambda e: self.close() if e.CanVeto() else e.Skip())
         self.Bind(wx.EVT_CHAR_HOOK, self._onKey)
+        ctxmenu.bind(self.box, self.textMenu)
         self.SetEscapeId(wx.ID_NONE)  # Escape is handled in _onKey, so unkept changes are never lost
         self.CentreOnParent()
         self.box.SetFocus()
@@ -142,6 +144,22 @@ class TextEditor(wx.Dialog):
         else:
             event.Skip()
 
+    def textMenu(self):
+        """The menu of the Applications key."""
+        box = self.box
+        return [(_("Undo") + "\tCtrl+Z", box.Undo, box.CanUndo()), (_("Redo") + "\tCtrl+Y", box.Redo, box.CanRedo()),
+                None,
+                (_("Cut") + "\tCtrl+X", box.Cut, box.CanCut()), (_("Copy") + "\tCtrl+C", box.Copy, box.CanCopy()),
+                (_("Paste") + "\tCtrl+V", box.Paste, box.CanPaste()),
+                (_("Select all") + "\tCtrl+A", box.SelectAll, not box.IsEmpty()), None,
+                (_("Find...") + "\tCtrl+F", self.askFind), (_("Find next") + "\tF3", self.findNext),
+                (_("Go to line...") + "\tCtrl+G", self.askLine),
+                (_("Say where the cursor is") + "\tCtrl+I", self.sayPlace), None,
+                (_("Read a text file...") + "\tCtrl+O", self.readFile),
+                (_("Write to a text file...") + "\tCtrl+Shift+S", self.writeFile), None,
+                (_("Keep the text") + "\tCtrl+S", self.keep),
+                (_("Keep the text and close") + "\tCtrl+Enter", self.keepAndClose)]
+
     def showKeys(self):
         showInfo(self, _(
             "Ctrl+S: keep the text (the window stays open).\n"
@@ -151,7 +169,8 @@ class TextEditor(wx.Dialog):
             "Ctrl+G: go to a line. Ctrl+I: say the line, column and the number of words.\n"
             "Ctrl+O: read a text file into the window (it replaces the text). Ctrl+Shift+S: write the text to "
             "a file.\n"
-            "Ctrl+Z: undo typing. Ctrl+A: select all."), self._title)
+            "Ctrl+Z: undo typing. Ctrl+A: select all.\n"
+            "Applications key: a menu of these commands and of cut, copy and paste."), self._title)
 
     # ----- keeping and closing -----
 

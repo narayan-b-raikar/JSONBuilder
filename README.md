@@ -15,7 +15,8 @@ Every part of a document is one table:
 
 Up and Down move between rows, Left and Right between columns (the column name and value are spoken).
 Enter opens an object or list in a cell; Backspace goes back up to the same row and column.
-F6 moves between the table and the cell details. F1 lists all keys. Every menu item has an Alt letter.
+F6 moves between the table and the cell details. F1 lists all keys. Every menu item has an Alt letter. The
+Applications key, Shift+F10 or a right click opens a menu for the cell, the cell details, the tree and the big text window.
 
 ## What it does
 
